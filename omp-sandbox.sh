@@ -15,6 +15,10 @@ set -euo pipefail
 # Optional env var:
 #   OLLAMA_BASE_URL   In-container Ollama endpoint for locally hosted models
 #                     (default: http://host.docker.internal:11434; see README)
+#   OMP_DOCKER_BROKER_CONFIG  Allowlist for docker-broker-mcp; enables the
+#                             broker sidecar when set (see README)
+#   OMP_DOCKER_BROKER_DIR     docker-broker-mcp checkout
+#                             (default: ~/code/docker-broker-mcp)
 # ---------------------------------------------------------------------------
 
 ARG1="${1:-}"
@@ -71,7 +75,37 @@ fi
 
 CONTAINER_NAME="omp-${CONTAINER_LABEL}-$$"
 
-docker run --rm -it \
+# ---------------------------------------------------------------------------
+# Optional Docker broker (docker-broker-mcp). When OMP_DOCKER_BROKER_CONFIG
+# points at an allowlist file, start a broker sidecar for this session and
+# give the agent its URL and token. The agent can then start containers from
+# that allowlist only, over MCP. Without it, the agent has no Docker access.
+# ---------------------------------------------------------------------------
+BROKER_ARGS=()
+BROKER_NETWORK=""
+if [ -n "${OMP_DOCKER_BROKER_CONFIG:-}" ]; then
+  BROKER_SIDECAR="${OMP_DOCKER_BROKER_DIR:-$HOME/code/docker-broker-mcp}/bin/broker-sidecar.sh"
+  if [ ! -x "$BROKER_SIDECAR" ]; then
+    echo "Error: OMP_DOCKER_BROKER_CONFIG is set but $BROKER_SIDECAR isn't there."
+    echo "Set OMP_DOCKER_BROKER_DIR to your docker-broker-mcp checkout."
+    exit 1
+  fi
+  BROKER_SESSION="omp$$-$(printf '%s' "$CONTAINER_LABEL" | tr -c 'a-zA-Z0-9_.-' '-' | cut -c1-30)"
+  BROKER_OUT="$("$BROKER_SIDECAR" up "$BROKER_SESSION" "$OMP_DOCKER_BROKER_CONFIG" "$CONTAINER_NAME")"
+  # Stopping the broker removes every container it started for this session.
+  trap '"$BROKER_SIDECAR" down "$BROKER_SESSION" >/dev/null 2>&1 || true' EXIT
+  while IFS='=' read -r key value; do
+    case "$key" in
+      DOCKER_BROKER_NETWORK) BROKER_NETWORK="$value" ;;
+      DOCKER_BROKER_URL) BROKER_ARGS+=(-e "DOCKER_BROKER_URL=$value") ;;
+      DOCKER_BROKER_TOKEN) BROKER_ARGS+=(-e "DOCKER_BROKER_TOKEN=$value") ;;
+    esac
+  done <<<"$BROKER_OUT"
+fi
+
+# Created first, then started, so it can join the broker's control network
+# in addition to the default bridge before OMP runs.
+docker create --rm -it \
   --name "$CONTAINER_NAME" \
   --workdir "$WORKDIR" \
   --mount "type=bind,src=${MOUNT_SRC},dst=${MOUNT_DST}" \
@@ -90,5 +124,15 @@ docker run --rm -it \
   -e "GOOGLE_API_KEY=${GOOGLE_API_KEY:-}" \
   -e "OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}" \
   -e "LLAMA_CPP_BASE_URL=${LLAMA_CPP_BASE_URL:-http://host.docker.internal:9931}" \
+  ${BROKER_ARGS[@]+"${BROKER_ARGS[@]}"} \
   omp-sandbox \
-  omp
+  omp >/dev/null
+
+if [ -n "$BROKER_NETWORK" ]; then
+  docker network connect "$BROKER_NETWORK" "$CONTAINER_NAME" || {
+    docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1
+    exit 1
+  }
+fi
+
+docker start -ai "$CONTAINER_NAME"

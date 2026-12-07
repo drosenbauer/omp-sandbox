@@ -18,6 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     git \
     git-lfs \
+    ldap-utils \
+    postgresql-client \
+    redis-tools \
     openssh-client \
     ripgrep \
     fd-find \

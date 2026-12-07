@@ -189,13 +189,60 @@ it down instead of trusting the network:
 
 ---
 
+## Letting agents start containers (docker-broker-mcp)
+
+The sandbox never gets the Docker socket. Instead, it can run a [docker-broker-mcp](../docker-broker-mcp) sidecar for each session. The agent uses it over MCP to start containers, but only from templates in an allowlist you control. Containers run on isolated per-POC networks that the agent can reach. They have no internet access unless their template sets `internet: true`. Those containers get HTTP(S) access through a filtering proxy that refuses private, host and IPv6 destinations. Templates with a `files` block accept init files such as SQL or LDIF. The agent uploads them with `curl` to `$DOCKER_BROKER_URL` with `/mcp` replaced by `/files`, using `$DOCKER_BROKER_TOKEN`, then references the returned `file_id`. The agent is told to use only throwaway demo secrets and data.
+
+1. Build the broker image and create an allowlist outside the sandbox home and your projects:
+
+   ```bash
+   cd ~/code/docker-broker-mcp
+   docker build -t docker-broker-mcp .
+   mkdir -p ~/.config/docker-broker
+   cp config.example.yaml ~/.config/docker-broker/config.yaml
+   ```
+
+2. Turn it on in your shell config:
+
+   ```bash
+   export OMP_DOCKER_BROKER_CONFIG="$HOME/.config/docker-broker/config.yaml"
+   # export OMP_DOCKER_BROKER_DIR="$HOME/code/docker-broker-mcp"   # if checked out elsewhere
+   ```
+
+3. Tell omp about the server in `$SANDBOX_HOME_MOUNT_PATH/.omp/agent/mcp.json`:
+
+   ```json
+   {
+     "mcpServers": {
+       "docker-broker": {
+         "type": "http",
+         "url": "${DOCKER_BROKER_URL}",
+         "headers": { "Authorization": "Bearer ${DOCKER_BROKER_TOKEN}" },
+         "timeout": 600000
+       }
+     }
+   }
+   ```
+
+When `omp-sandbox` starts, it brings up a broker for the session and attaches the OMP container to the broker's private control network. It also passes in a per-session URL and token. When OMP exits, the broker is stopped, and every container and network it started is removed.
+
+Emergency stop from the host, covering all sessions:
+
+```bash
+~/code/docker-broker-mcp/bin/broker-sidecar.sh all-stop
+```
+
+If `OMP_DOCKER_BROKER_CONFIG` is unset, no broker runs and the MCP entry above fails to connect. Remove the entry if you don't use the broker.
+
+---
+
 ## Security model
 
 Mounted into the container:
 - Project dir(s) — read/write
 - `SANDBOX_HOME_MOUNT_PATH` → `/home/bun` — read/write, persistent sandbox-only home
 
-Not mounted: real laptop home, `~/.ssh`, `~/.config/gcloud`, `~/.aws`, Docker socket.
+Not mounted: real laptop home, `~/.ssh`, `~/.config/gcloud`, `~/.aws`, Docker socket. With the optional broker, the agent can start allowlisted containers through MCP but still has no Docker socket (see "Letting agents start containers").
 
 Caps dropped (`--cap-drop=ALL`), `--security-opt=no-new-privileges`, pids/memory/CPU limited.
 
