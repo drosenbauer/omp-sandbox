@@ -89,5 +89,6 @@ docker run --rm -it \
   -e "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}" \
   -e "GOOGLE_API_KEY=${GOOGLE_API_KEY:-}" \
   -e "OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}" \
+  -e "LLAMA_CPP_BASE_URL=${LLAMA_CPP_BASE_URL:-http://host.docker.internal:9931}" \
   omp-sandbox \
   omp
