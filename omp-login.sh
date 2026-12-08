@@ -10,7 +10,8 @@ set -euo pipefail
 # OMP's OAuth callback server binds to 127.0.0.1:<port> inside the container.
 # Docker port publishing can only reach 0.0.0.0, not loopback. This script
 # runs socat inside the container to bridge 0.0.0.0:<port+1> → 127.0.0.1:<port>,
-# then publishes <port>:<port+1> so the host browser's redirect hits OMP.
+# then publishes <port>:<port+1> on the host's 127.0.0.1 only, so the host
+# browser's redirect hits OMP and nothing else on the network can.
 #
 # After the container starts, run /login <provider> inside OMP.
 #
@@ -77,12 +78,12 @@ docker run --rm -it \
   --mount "type=bind,src=${SANDBOX_HOME_ABS},dst=/home/bun" \
   --security-opt=no-new-privileges \
   --cap-drop=ALL \
-  -p "${PORT}:${SOCAT_PORT}" \
+  -p "127.0.0.1:${PORT}:${SOCAT_PORT}" \
   -e "TERM=${TERM:-xterm-256color}" \
   -e "COLORTERM=${COLORTERM:-truecolor}" \
   -e FORCE_COLOR=1 \
-  -e "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}" \
-  -e "OPENAI_API_KEY=${OPENAI_API_KEY:-}" \
-  -e "GOOGLE_API_KEY=${GOOGLE_API_KEY:-}" \
+  -e ANTHROPIC_API_KEY \
+  -e OPENAI_API_KEY \
+  -e GOOGLE_API_KEY \
   omp-sandbox \
   bash -c "socat TCP-LISTEN:${SOCAT_PORT},fork,reuseaddr TCP:127.0.0.1:${PORT} & exec omp"

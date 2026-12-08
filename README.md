@@ -30,7 +30,9 @@ cd ~/omp-sandbox-repo
 ./install.sh
 ```
 
-The installer checks Docker is installed and running, prompts for persistent sandbox home directory (defaults to `~/.omp-sandbox-home`), builds image, writes `SANDBOX_HOME_MOUNT_PATH` and `omp-sandbox` alias into shell config.
+Before running the installer, download the Ghidra 12.2 release zip (`ghidra_12.2_PUBLIC_20261016.zip`) from the [Ghidra releases page](https://github.com/NationalSecurityAgency/ghidra/releases) into the repo directory. It's too large for git, so it's ignored. The build checks its SHA-256 against the value pinned in the `Dockerfile`; when you move to a new Ghidra release, update `GHIDRA_ZIP`, `GHIDRA_DIR` and `GHIDRA_SHA256` together.
+
+The installer checks that Docker is installed and running, asks for a persistent sandbox home directory (default `~/.omp-sandbox-home`), builds the image, and writes `SANDBOX_HOME_MOUNT_PATH` plus the `omp-sandbox`, `omp-login` and `omp-update` aliases into your shell config. It refuses your real home directory and `/`.
 
 Reload: `source ~/.zshrc`.
 
@@ -52,8 +54,10 @@ Full example `.zshrc` block written by `install.sh`:
 
 ```bash
 # >>> OMP Sandbox >>>
-export SANDBOX_HOME_MOUNT_PATH="/Users/you/dev/omp_container_mounts"
-alias omp-sandbox="/Users/you/omp-sandbox-repo/omp-sandbox.sh"
+export SANDBOX_HOME_MOUNT_PATH=/Users/you/dev/omp_container_mounts
+alias omp-sandbox=/Users/you/omp-sandbox-repo/omp-sandbox.sh
+alias omp-login=/Users/you/omp-sandbox-repo/omp-login.sh
+alias omp-update=/Users/you/omp-sandbox-repo/omp-update.sh
 # <<< OMP Sandbox <<<
 ```
 
@@ -105,8 +109,10 @@ If `mcp.json` references absolute host paths (e.g. `~/.omp/mcp-keys/...`), chang
 OMP updates persist in `$SANDBOX_HOME_MOUNT_PATH/.bun`:
 
 ```bash
-./omp-update.sh
+omp-update
 ```
+
+This updates OMP only. To pick up new versions of the tools baked into the image, bump the pinned versions at the top of the `Dockerfile` and rerun `./install.sh`.
 
 
 ## Installing plugins
@@ -141,16 +147,15 @@ the OAuth bridging below: the container dials *out* to Ollama on the host, so no
 **How it works:** every `omp-sandbox` container runs with
 `--add-host=host.docker.internal:host-gateway`, so `host.docker.internal` always resolves to the
 host machine (Docker Desktop on macOS/Windows already provides that name; the flag is what makes
-it resolve on native Linux Docker too). That only gives the container a *route* to the host —
-Ollama still binds `127.0.0.1:11434` by default, which no container can ever reach, on any OS,
-because loopback means "myself" inside every network namespace. Rebind Ollama to listen beyond
-loopback and restart it:
+it resolve on native Linux Docker too). What the container can reach there depends on the platform:
+
+- **Docker Desktop (macOS/Windows):** connections to `host.docker.internal` are forwarded to the
+  host's `127.0.0.1`. Ollama's default bind works as is. Don't rebind it to `0.0.0.0`; that only
+  exposes it to your LAN.
+- **Native Linux Docker:** the container arrives on the bridge interface, so a service bound to
+  `127.0.0.1` is out of reach. Rebind Ollama beyond loopback and restart it:
 
 ```bash
-# macOS — quit Ollama from the menu bar first, then:
-launchctl setenv OLLAMA_HOST "0.0.0.0:11434"
-open -a Ollama
-
 # Linux (systemd)
 sudo systemctl edit ollama
 #   [Service]
@@ -176,16 +181,11 @@ export OLLAMA_BASE_URL="http://192.168.1.50:11434"
 omp-sandbox ~/dev/myproject
 ```
 
-**Security note.** `OLLAMA_HOST=0.0.0.0` binds every interface on the host, not just the Docker
-bridge — Ollama's API has no auth by default, so anything on your LAN can reach it too. To scope
-it down instead of trusting the network:
-
-- Linux: bind Ollama to the bridge gateway IP instead of `0.0.0.0` (check it with
-  `docker network inspect bridge`, usually `172.17.0.1`) so only containers and the host itself
-  can reach it, not the LAN. Or firewall it: `sudo ufw allow in on docker0 to any port 11434
-  proto tcp`.
-- macOS: Docker Desktop's networking has no equivalent bridge-only bind — `0.0.0.0` here really
-  does mean LAN-reachable. Fine on a trusted home network; don't do it on shared Wi-Fi.
+**Security note (Linux).** `OLLAMA_HOST=0.0.0.0` binds every interface on the host, not just the
+Docker bridge. Ollama's API has no auth by default, so anything on your LAN can reach it too. To
+scope it down, bind Ollama to the bridge gateway IP instead (check it with
+`docker network inspect bridge`, usually `172.17.0.1`) so only containers and the host itself can
+reach it. Or firewall it: `sudo ufw allow in on docker0 to any port 11434 proto tcp`.
 
 ---
 
@@ -244,18 +244,20 @@ Mounted into the container:
 
 Not mounted: real laptop home, `~/.ssh`, `~/.config/gcloud`, `~/.aws`, Docker socket. With the optional broker, the agent can start allowlisted containers through MCP but still has no Docker socket (see "Letting agents start containers").
 
-Caps dropped (`--cap-drop=ALL`), `--security-opt=no-new-privileges`, pids/memory/CPU limited.
+Caps dropped (`--cap-drop=ALL`), `--security-opt=no-new-privileges`, pids/memory/CPU limited. Override the limits with `OMP_SANDBOX_MEMORY` (default `16g`), `OMP_SANDBOX_CPUS` (default 6, capped at what Docker has) and `OMP_SANDBOX_PIDS` (default `2048`).
 
-Every container also gets `--add-host=host.docker.internal:host-gateway`, a route *out* to the
-host machine (used for reaching locally hosted Ollama — see "Using locally hosted Ollama
-models"). No inbound ports are published by default; that route grants no access by itself,
-since what's reachable there depends entirely on what the host binds beyond loopback.
+API keys (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_API_KEY`) are passed in only when they're exported on the host, and by name, so their values never appear on the `docker` command line. The agent can still read them inside the container, and the container has unrestricted outbound internet access.
+
+**The agent can reach services on your host.** Every container gets `--add-host=host.docker.internal:host-gateway`, a route *out* to the host machine (used for reaching locally hosted Ollama; see "Using locally hosted Ollama models"). No inbound ports are published by default. What's reachable over that route depends on the platform:
+
+- **Docker Desktop (macOS/Windows):** `host.docker.internal` is forwarded to the host's `127.0.0.1`, so the agent can reach **every service listening on your host's localhost**: local databases, dev servers, admin consoles, other tools' local APIs. Docker Desktop provides this name even without the flag, so dropping it doesn't close the path. Stop or add authentication to anything sensitive you run on localhost while a session is open.
+- **Native Linux Docker:** only services bound beyond loopback (`0.0.0.0` or the bridge IP) are reachable.
 
 ---
 
 ## Browser OAuth login (Claude Pro/Max, ChatGPT, etc.)
 
-Use `omp-login.sh` instead of `omp-sandbox` when you need to authenticate a subscription provider. It bridges the OAuth callback port so the browser redirect reaches OMP directly — no second terminal, no paste needed.
+Use `omp-login` instead of `omp-sandbox` when you need to authenticate a subscription provider. It bridges the OAuth callback port so the browser redirect reaches OMP directly — no second terminal, no paste needed.
 
 ```bash
 # Default: Anthropic
@@ -268,7 +270,7 @@ omp-login gemini-cli
 
 Inside OMP, run `/login <provider>`. Approve in your browser — the callback hits OMP and login completes automatically. Credentials are saved to `/home/bun/.omp` and persist across sessions.
 
-**How it works:** OMP's callback server binds to `127.0.0.1:<port>` (loopback). Docker's `-p` can only reach `0.0.0.0`. `omp-login.sh` runs `socat` inside the container to bridge `0.0.0.0:<port+1> → 127.0.0.1:<port>`, then publishes `<port>:<port+1>` so the host browser's redirect flows through cleanly.
+**How it works:** OMP's callback server binds to `127.0.0.1:<port>` (loopback). Docker's `-p` can only reach `0.0.0.0`. `omp-login.sh` runs `socat` inside the container to bridge `0.0.0.0:<port+1> → 127.0.0.1:<port>`, then publishes `127.0.0.1:<port>:<port+1>` so the host browser's redirect flows through. The port is published on the host's loopback only, so other machines on your network can't reach the callback.
 
 Supported providers and their ports:
 

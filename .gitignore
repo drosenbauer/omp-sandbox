@@ -2,3 +2,5 @@
 .idea/
 *.iml
 .omp/
+# Ghidra release zip: download it locally; it is too large for git.
+ghidra_*.zip

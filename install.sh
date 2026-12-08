@@ -35,6 +35,14 @@ SANDBOX_HOME_INPUT="${SANDBOX_HOME_INPUT:-$DEFAULT_SANDBOX_HOME}"
 # Expand leading ~ to $HOME (read does not perform tilde expansion)
 SANDBOX_HOME_INPUT="${SANDBOX_HOME_INPUT/#\~/$HOME}"
 mkdir -p "$SANDBOX_HOME_INPUT"
+# Store an absolute path, and refuse locations that would hand the agent your
+# real home directory or the whole disk.
+SANDBOX_HOME_INPUT="$(cd "$SANDBOX_HOME_INPUT" && pwd -P)"
+case "$SANDBOX_HOME_INPUT" in
+  "/"|"$(cd "$HOME" && pwd -P)")
+    echo "Error: $SANDBOX_HOME_INPUT can't be the sandbox home. Pick a separate directory."
+    exit 1 ;;
+esac
 chmod 700 "$SANDBOX_HOME_INPUT"
 echo "Using: $SANDBOX_HOME_INPUT"
 echo ""
@@ -44,15 +52,21 @@ docker build -t omp-sandbox "$REPO_DIR"
 echo "Done."
 echo ""
 
-echo "[2/3] Making launcher executable..."
-chmod +x "$SCRIPT_PATH"
+echo "[2/3] Making launchers executable..."
+chmod +x "$SCRIPT_PATH" "$REPO_DIR/omp-login.sh" "$REPO_DIR/omp-update.sh"
 echo "Done."
 echo ""
 
+# Quote every value with %q so a path containing $, quotes or backticks is
+# stored as text and never runs when the shell starts. Alias values are quoted
+# twice because the shell parses them again when the alias expands.
+q() { printf '%q' "$1"; }
 SHELL_BLOCK="
 # >>> OMP Sandbox >>>
-export SANDBOX_HOME_MOUNT_PATH=\"${SANDBOX_HOME_INPUT}\"
-alias omp-sandbox=\"${SCRIPT_PATH}\"
+export SANDBOX_HOME_MOUNT_PATH=$(q "$SANDBOX_HOME_INPUT")
+alias omp-sandbox=$(q "$(q "$SCRIPT_PATH")")
+alias omp-login=$(q "$(q "$REPO_DIR/omp-login.sh")")
+alias omp-update=$(q "$(q "$REPO_DIR/omp-update.sh")")
 # <<< OMP Sandbox <<<"
 
 echo "[3/3] Writing shell integration..."

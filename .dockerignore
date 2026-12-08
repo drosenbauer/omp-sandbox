@@ -1,0 +1,3 @@
+# Only the Dockerfile and the Ghidra zip are needed to build the image.
+*
+!ghidra_*.zip
